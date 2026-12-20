@@ -1,0 +1,38 @@
+{
+"rules": {
+".read": false,
+".write": false,
+"users": {
+"$uid": {
+".read": "auth != null && auth.uid == $uid",
+".write": "auth != null && auth.uid == $uid",
+"customTraderName": {
+".validate": "newData.isString() && newData.val().length <= 64"
+},
+"updatedAt": {
+".validate": "newData.isNumber()"
+},
+"accounts": {
+".indexOn": ["currency", "locked"]
+},
+"trades": {
+".indexOn": ["date", "accountId", "marketClass", "outcome", "session"],
+"$idx": {
+".validate": "newData.hasChildren(['id', 'accountId', 'pair', 'date', 'outcome'])"
+}
+},
+"dayReviews": {
+".indexOn": ["date", "discipline"]
+},
+"profile": {
+"email": {
+".validate": "newData.isString()"
+},
+"name": {
+".validate": "newData.isString()"
+}
+}
+}
+}
+}
+}
