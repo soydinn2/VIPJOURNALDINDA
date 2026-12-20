@@ -1,0 +1,54 @@
+{
+"database": {
+"rules": "database.rules.json"
+},
+"hosting": {
+"public": ".",
+"ignore": [
+"firebase.json",
+"database.rules.json",
+"vercel.json",
+"main.py",
+"quant.py",
+"build_apk.sh",
+"/.*",
+"/node_modules/",
+"/pycache/",
+"android/"
+],
+"rewrites": [
+{
+"source": "",
+"destination": "/index.html"
+}
+],
+"headers": [
+{
+"source": "",
+"headers": [
+{
+"key": "Cross-Origin-Opener-Policy",
+"value": "same-origin-allow-popups"
+},
+{
+"key": "Referrer-Policy",
+"value": "no-referrer-when-downgrade"
+},
+{
+"key": "X-Content-Type-Options",
+"value": "nosniff"
+}
+]
+},
+{
+"source": "/*.html",
+"headers": [
+{
+"key": "Cache-Control",
+"value": "no-cache, no-store, must-revalidate"
+}
+]
+}
+]
+}
+}
