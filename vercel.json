@@ -1,0 +1,46 @@
+{
+"version": 2,
+"builds": [
+{
+"src": "main.py",
+"use": "@vercel/python"
+},
+{
+"src": "index.html",
+"use": "@vercel/static"
+}
+],
+"routes": [
+{
+"src": "/api/(.)",
+"dest": "main.py"
+},
+{
+"src": "/health",
+"dest": "main.py"
+},
+{
+"src": "/(.)",
+"dest": "/index.html"
+}
+],
+"headers": [
+{
+"source": "/(.*)",
+"headers": [
+{
+"key": "Cross-Origin-Opener-Policy",
+"value": "same-origin-allow-popups"
+},
+{
+"key": "Referrer-Policy",
+"value": "no-referrer-when-downgrade"
+},
+{
+"key": "X-Content-Type-Options",
+"value": "nosniff"
+}
+]
+}
+]
+}
