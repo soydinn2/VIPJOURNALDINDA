@@ -1,7 +1,5 @@
 fastapi
 httpx
-pydantic
 python-multipart
 pypdf
 openpyxl
-uvicorn
