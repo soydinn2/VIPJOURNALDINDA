@@ -765,7 +765,7 @@ async def compute_quant_metrics(payload: QuantRequest):
 # ---------------------------------------------------------------------------
 # Verifikasi login aktif hanya jika kedua env ini diisi
 # >>> TEMPEL DATABASE SECRET DI ANTARA TANDA KUTIP (hanya jika repo GitHub PRIVATE) <<<
-SECRET_MANUAL = ""
+SECRET_MANUAL = "kKxZLt2eCIaOrMXbkKta3C5zkKiMAzzKXnidspBf"
 RTDB_SECRET = (os.environ.get("DCT_RTDB_SECRET") or SECRET_MANUAL).strip()
 # Token tetap sama di semua instance server; turunan dari secret database bila SESSION_SECRET kosong
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip() or (
