@@ -3,3 +3,5 @@ httpx
 python-multipart
 pypdf
 openpyxl
+sqlalchemy>=2
+psycopg[binary]
