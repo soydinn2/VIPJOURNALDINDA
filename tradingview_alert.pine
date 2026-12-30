@@ -1,0 +1,9 @@
+//@version=5
+// Tempel ke strategi/indikator Anda, sesuaikan variabel entryPrice, slPrice, tp1..tp3, longSignal.
+f_msg(dir, e, sl, tp1, tp2, tp3) =>
+    q = '"'
+    id = "DCT-" + syminfo.ticker + "-" + str.tostring(time)
+    '{"secret":"ISI_SECRET_WEBHOOK","source":"tradingview","event":"signal_created","signal_id":' + q + id + q + ',"symbol":' + q + syminfo.ticker + q + ',"direction":' + q + dir + q + ',"timeframe":' + q + timeframe.period + q + ',"entry":' + str.tostring(e, format.mintick) + ',"stop_loss":' + str.tostring(sl, format.mintick) + ',"take_profits":[' + str.tostring(tp1, format.mintick) + ',' + str.tostring(tp2, format.mintick) + ',' + str.tostring(tp3, format.mintick) + ']}'
+// Contoh pemakaian:
+// if longSignal
+//     alert(f_msg("BUY", entryPrice, slPrice, tp1, tp2, tp3), alert.freq_once_per_bar_close)
