@@ -9,29 +9,79 @@ WIB = timezone(timedelta(hours=7))
 CRYPTO = re.compile(r"^((BTC|ETH|SOL|BNB|XRP|DOGE|ADA)USDT?|\w+USDT)$")
 num = lambda v: float(v or 0)
 
+METAL = ("XAU", "XAG")
+CCY = "USD EUR GBP JPY CHF AUD NZD CAD SGD HKD CNH IDR MXN ZAR TRY SEK NOK".split()
+YAHOO = {"NAS100": "NQ=F", "US100": "NQ=F", "US30": "YM=F", "SPX500": "ES=F", "US500": "ES=F", "US2000": "RTY=F",
+         "GER40": "^GDAXI", "UK100": "^FTSE", "JP225": "^N225", "HK50": "^HSI", "USOIL": "CL=F", "UKOIL": "BZ=F", "NATGAS": "NG=F", "DXY": "DX-Y.NYB"}
+_CACHE = {}
+FEED = None  # fungsi database, diisi saat build_worker
+
+async def from_exness(symbol, start, step):
+    """Candle dari jembatan MT5. Kosong kalau jembatan mati, supaya pindah ke sumber lain."""
+    if not FEED: return []
+    at = await FEED("GET", f"dct_feed_at/{symbol}") or 0
+    if time.time() * 1000 - at > 120000: return []
+    data = await FEED("GET", f"dct_feed/{symbol}/{step}", params={"orderBy": '"$key"', "startAt": f'"{start}"'}) or {}
+    return [{"t": int(t), "o": v[0], "h": v[1], "l": v[2], "c": v[3]} for t, v in sorted(data.items())]
+
+async def from_binance(client, symbol, start, step, key):
+    coin, out = symbol if symbol.endswith("USDT") else symbol + "T", []
+    for _ in range(27):
+        r = await client.get("https://data-api.binance.vision/api/v3/klines", params={"symbol": coin, "interval": f"{step}m", "startTime": start, "limit": 1000})
+        r.raise_for_status()
+        rows = r.json()
+        out += [{"t": x[0], "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])} for x in rows]
+        if len(rows) < 1000: break
+        start = rows[-1][0] + 1
+    return out
+
+async def from_twelve(client, symbol, start, step, key):
+    if not key or len(symbol) != 6: return []
+    r = await client.get("https://api.twelvedata.com/time_series", params={
+        "symbol": f"{symbol[:3]}/{symbol[3:]}", "interval": f"{step}min", "outputsize": 5000, "timezone": "UTC", "order": "desc",
+        "start_date": datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "apikey": key})
+    return [{"t": int(datetime.fromisoformat(v["datetime"]).replace(tzinfo=timezone.utc).timestamp() * 1000),
+             "o": float(v["open"]), "h": float(v["high"]), "l": float(v["low"]), "c": float(v["close"])} for v in r.json().get("values", [])][::-1]
+
+async def from_yahoo(client, symbol, start, step, key):
+    if symbol[:3] in METAL: return []  # futures emas beda jauh dari spot: jangan dipakai
+    name = YAHOO.get(symbol) or (symbol + "=X" if len(symbol) == 6 and symbol[:3] in CCY and symbol[3:] in CCY else symbol)
+    floor = int(time.time()) - (6 if step == 1 else 58) * 86400
+    r = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{name}", headers={"User-Agent": "Mozilla/5.0"},
+                         params={"interval": f"{step}m", "period1": max(start // 1000, floor), "period2": int(time.time()) + 60})
+    r.raise_for_status()
+    d = r.json()["chart"]["result"][0]
+    q = d["indicators"]["quote"][0]
+    return [{"t": t * 1000, "o": o, "h": h, "l": l, "c": c}
+            for t, o, h, l, c in zip(d.get("timestamp", []), q["open"], q["high"], q["low"], q["close"]) if None not in (o, h, l, c)]
+
 async def candles(client, symbol, since, key, force=0):
     days = (time.time() * 1000 - since) / 864e5
     step = force or (1 if days < 3 else 5 if days < 15 else 15)
     start = int(since - since % (step * 60000))
-    if CRYPTO.match(symbol):
-        coin = symbol if symbol.endswith("USDT") else symbol + "T"
-        out = []
-        for _ in range(8):
-            r = await client.get("https://data-api.binance.vision/api/v3/klines",
-                                 params={"symbol": coin, "interval": f"{step}m", "startTime": start, "limit": 1000})
-            r.raise_for_status()
-            rows = r.json()
-            out += [{"t": x[0], "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])} for x in rows]
-            if len(rows) < 1000: break
-            start = rows[-1][0] + 1
-        return out
-    if not key or not re.match(r"^[A-Z]{6}$", symbol): return []
-    r = await client.get("https://api.twelvedata.com/time_series", params={
-        "symbol": f"{symbol[:3]}/{symbol[3:]}", "interval": f"{step}min", "outputsize": 5000, "timezone": "UTC", "order": "asc",
-        "start_date": datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "apikey": key})
-    return [{"t": int(datetime.fromisoformat(v["datetime"]).replace(tzinfo=timezone.utc).timestamp() * 1000),
-             "o": float(v["open"]), "h": float(v["high"]), "l": float(v["low"]), "c": float(v["close"])}
-            for v in r.json().get("values", [])]
+    try:
+        rows = await from_exness(symbol, start, step)
+    except Exception:
+        rows = []
+    if rows: return rows
+    mark = (symbol, step, start)
+    if mark in _CACHE and time.time() - _CACHE[mark][0] < 40: return _CACHE[mark][1]
+    sources = [from_binance] if CRYPTO.match(symbol) else [from_twelve] if symbol[:3] in METAL else [from_yahoo, from_twelve]
+    failure = None
+    for source in sources:
+        for _ in range(2):  # ulangi sekali kalau jaringan gagal
+            try:
+                rows = await source(client, symbol, start, step, key)
+            except Exception as e:
+                failure = e
+                continue
+            if rows:
+                if len(_CACHE) > 60: _CACHE.clear()
+                _CACHE[mark] = (time.time(), rows)
+                return rows
+            break
+    if failure: raise failure
+    return []
 
 def evaluate(s, rows):  # sama dengan logika di aplikasi: BE baru aktif setelah 1R
     d = 1 if s["side"] == "BUY" else -1
@@ -119,9 +169,17 @@ async def scan(client, rtdb, encode, decode, path, key):
     ws = decode(await rtdb("GET", path) or {})
     cfg = {**model.DEFAULT, **((ws.get("prefs") or {}).get("model") or {})}
     now = int(time.time() * 1000)
-    if not cfg["on"] or int(now / 60000) % 5 != 1: return []
+    beat = f"{path.rsplit('/', 1)[0]}/heartbeat"
+    bar = now // 300000
+    if not cfg["on"]: return []
+    text = str(cfg["pairs"]).upper()
+    pairs = model.ALL_PAIRS if text.strip() == "ALL" else [x.strip() for x in text.split(",") if x.strip()][:30]
+    done = await rtdb("GET", f"{beat}/done") or {}
+    batch = [p for p in pairs if done.get(p) != bar][:8]  # maks 8 pair per menit
+    if not batch: return []
+    await rtdb("PATCH", f"{beat}/done", json={p: bar for p in batch})
     status, found, errors = dict(ws.get("modelStatus") or {}), [], []
-    for symbol in [x.strip().upper() for x in str(cfg["pairs"]).split(",") if x.strip()][:4]:
+    for symbol in batch:
         if not model.in_killzone(cfg, now):
             status[symbol] = f"di luar killzone ({cfg['kz']} New York)"; continue
         mine = [s for s in ws.get("signals") or [] if s.get("symbol") == symbol and s.get("auto")]
@@ -151,8 +209,49 @@ async def scan(client, rtdb, encode, decode, path, key):
             await rtdb("PATCH", path, json=encode({"prefs": prefs, "updatedAt": int(time.time() * 1000)}))
     return errors
 
-def build_worker(rtdb, encode, decode) -> APIRouter:
+def build_worker(rtdb, encode, decode, check_owner) -> APIRouter:
+    global FEED
+    FEED = rtdb
     router = APIRouter()
+
+    @router.post("/api/feed")
+    async def feed(body: dict, authorization: str = Header("")):
+        secret = os.environ.get("CRON_SECRET", "")
+        if not secret or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+            raise HTTPException(401, "CRON_SECRET salah")
+        symbol, step, rows = str(body.get("symbol", "")), body.get("step"), body.get("rows")
+        if not re.match(r"^[A-Z0-9]{2,12}$", symbol) or step not in (1, 5, 15) or not isinstance(rows, dict) or len(rows) > 9000 \
+                or not all(k.isdigit() and len(k) == 13 for k in rows):
+            raise HTTPException(400, "Data salah")
+        if rows: await rtdb("PATCH", f"dct_feed/{symbol}/{step}", json=rows)
+        await rtdb("PATCH", "dct_feed_at", json={symbol: int(time.time() * 1000)})
+        return {"ok": True}
+
+    def owner_key():
+        return re.sub(r"[^a-z0-9]", "_", os.environ.get("SIGNAL_OWNER_EMAIL", "").lower().strip())[:120]
+
+    def only_owner(user, authorization):
+        check_owner(user, authorization)
+        if user != owner_key(): raise HTTPException(403, "Hanya akun pemilik")
+
+    @router.get("/api/prices")
+    async def prices(user: str, symbol: str, interval: int, start: int, authorization: str = Header("")):
+        only_owner(user, authorization)
+        key = os.environ.get("TWELVEDATA_KEY", "")
+        if not key: raise HTTPException(503, "TWELVEDATA_KEY belum diisi di server")
+        if interval not in (1, 5, 15) or not re.match(r"^[A-Z0-9]{2,12}$", symbol): raise HTTPException(400, "Permintaan salah")
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                return await candles(client, symbol, max(start, int(time.time() * 1000) - 90 * 86400000), key, interval)
+        except Exception:
+            raise HTTPException(502, "Harga tidak tersedia")
+
+    @router.get("/api/cron/status")
+    async def status(user: str, authorization: str = Header("")):
+        only_owner(user, authorization)
+        marks = await rtdb("GET", "dct_feed_at") or {}
+        return {"at": await rtdb("GET", f"dct_accounts/{user}/heartbeat/at") or 0,
+                "feed": [k for k, v in marks.items() if time.time() * 1000 - v < 120000]}
 
     @router.get("/api/cron")
     async def cron(authorization: str = Header("")):
@@ -162,6 +261,7 @@ def build_worker(rtdb, encode, decode) -> APIRouter:
         owner = re.sub(r"[^a-z0-9]", "_", os.environ.get("SIGNAL_OWNER_EMAIL", "").lower().strip())[:120]
         if not owner: raise HTTPException(503, "SIGNAL_OWNER_EMAIL belum diisi")
         path = f"dct_accounts/{owner}/workspace"
+        await rtdb("PATCH", f"dct_accounts/{owner}/heartbeat", json={"at": int(time.time() * 1000)})
         async with httpx.AsyncClient(timeout=20) as client:
             first = decode(await rtdb("GET", f"{path}/prefs") or {})
             scan_key = os.environ.get("TWELVEDATA_KEY") or first.get("priceKey") or first.get("tdKey") or ""
@@ -173,8 +273,8 @@ def build_worker(rtdb, encode, decode) -> APIRouter:
         async with httpx.AsyncClient(timeout=15) as client:
             for s in ws.get("signals") or []:
                 if s.get("status") != "RUN" or num(s.get("entry")) <= 0 or num(s.get("sl")) <= 0 or num(s["entry"]) == num(s["sl"]): continue
-                # hemat kuota Twelve Data: forex/emas dicek tiap 3 menit
-                if not CRYPTO.match(s["symbol"]) and int(time.time() // 60) % 3: continue
+                # hemat kuota Twelve Data: forex/emas dicek tiap 5 menit
+                if s["symbol"][:3] in METAL and int(time.time() // 60) % 5: continue
                 try:
                     since = s.get("placedAt") or int(datetime.fromisoformat(f"{s['date']}T{s.get('time') or '00:00'}").replace(tzinfo=WIB).timestamp() * 1000)
                     if (s["symbol"], since) not in cache:
