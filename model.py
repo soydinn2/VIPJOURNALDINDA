@@ -1,13 +1,14 @@
-"""Model Arkein: bias HTF (IRL/ERL) -> POI -> sweep -> CISD -> entry. Berbasis aturan, hanya candle yang sudah close.
+"""Model DCT: bias HTF (IRL/ERL) -> POI -> sweep -> CISD -> entry. Berbasis aturan, hanya candle yang sudah close.
 Logika ditulis untuk SELL; BUY = harga dicerminkan (dikali -1)."""
 import time, uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 NY, WIB = ZoneInfo("America/New_York"), timezone(timedelta(hours=7))
+ALL_PAIRS = ("XAUUSD BTCUSDT ETHUSDT EURUSD GBPUSD USDJPY AUDUSD NZDUSD USDCAD USDCHF EURJPY GBPJPY NAS100 US30 SPX500 USOIL").split()
 CHAINS = {"H4": (240, 60, 15, 5), "D1": (1440, 240, 60, 15)}
 NAME = {1440: "D1", 240: "H4", 60: "H1", 15: "M15", 5: "M5"}
-DEFAULT = {"on": False, "pairs": "XAUUSD", "chain": "H4", "bias": "auto", "rr": 2, "max": 2, "risk": 0, "kz": "2-5,7-10"}
+DEFAULT = {"on": False, "pairs": "XAUUSD", "chain": "H4", "bias": "auto", "rr": 2, "max": 2, "risk": 0, "kz": "0-24", "mmxm": "wajib"}
 
 def group(rows, tf):
     """Gabungkan candle. Jangkar 17:00 New York (H4 = 17, 21, 01, 05, 09, 13)."""
@@ -59,6 +60,16 @@ def poi(htf, day_open, day_high):
             return "FVG " + "HTF"
     return "Open 18:00" if day_open is not None and day_high >= day_open else ""
 
+def consolidation(rows, high):
+    """MMXM: original consolidation = 8 candle sempit terakhir, jauh di bawah high SMR."""
+    atr = sum(c["h"] - c["l"] for c in rows[-100:]) / min(100, len(rows))
+    for i in range(len(rows) - 8, -1, -1):
+        w = rows[i:i + 8]
+        top, bot = max(c["h"] for c in w), min(c["l"] for c in w)
+        if top - bot <= 3 * atr and high - top >= 3 * atr:
+            return bot
+    return None
+
 def swept(rows, look):
     """Sweep: menembus swing high lama tetapi close kembali di bawahnya. Hasil: index candle sweep terbaru."""
     hs = swings(rows, "h")
@@ -97,6 +108,9 @@ def analyze(base, cfg, now_ms):
     if start > last: start -= timedelta(days=1)
     today = [c for c in rows if c["t"] >= start.timestamp() * 1000]
     where = poi(htf, today[0]["o"], max(c["h"] for c in today)) if today else ""
+    prev = [c["h"] for c in rows if (start - timedelta(days=1)).timestamp() * 1000 <= c["t"] < start.timestamp() * 1000]
+    if today and prev and max(c["h"] for c in today) > max(prev): where = "ERL (" + ("PDH" if d < 0 else "PDL") + ")"
+    elif where.startswith("FVG"): where = f"IRL (FVG {NAME[bt]})"
     if not where: return None, head + " · menunggu harga ke open 18:00 / FVG " + NAME[bt]
     setup = group(rows, st)
     if swept(setup, 6) is None: return None, head + f" · POI {where}, menunggu sweep {NAME[st]}"
@@ -115,10 +129,14 @@ def analyze(base, cfg, now_ms):
     targets = [p for _, p in swings(htf, "l") if p < entry] + [min(c["l"] for c in rows[-1500:])]
     if risk <= atr * 0.3: return None, head + " · SL terlalu sempit, lewati"
     if entry - min(targets) < rr * risk: return None, head + f" · liquidity tidak cukup untuk RR 1:{rr:g}"
+    origin = consolidation(setup, stop)
+    if cfg.get("mmxm", "wajib") == "wajib" and (origin is None or entry - origin < rr * risk):
+        return None, head + " · MMXM: original consolidation belum cukup jauh"
+    phase = ("MMSM" if d < 0 else "MMBM") + (f" ke consolidation {abs(origin):g}" if origin is not None else "")
     px = lambda v: round(abs(v), 5)
     return {"side": side, "entry": px(entry), "sl": px(stop), "tp1": px(entry - rr * risk), "tf": et,
             "reason": "Sweep + CISD", "key": rows[-1]["t"],
-            "note": f"{NAME[bt]}>{NAME[st]}>{NAME[ct]}>{NAME[et]} · {head} · POI {where}"}, head + f" · SIGNAL {side}"
+            "note": f"{NAME[bt]}>{NAME[st]}>{NAME[ct]}>{NAME[et]} · {head} · Key level {where} · {phase}"}, head + f" · SIGNAL {side}"
 
 def in_killzone(cfg, now_ms):
     hour = datetime.fromtimestamp(now_ms / 1000, NY).hour
@@ -129,7 +147,7 @@ def in_killzone(cfg, now_ms):
 
 def make_signal(found, symbol, cfg):
     now = datetime.now(WIB); ms = int(time.time() * 1000)
-    pip = .01 if symbol.endswith("JPY") else .1 if symbol.startswith("XAU") else 1 if symbol.endswith("USDT") else .0001
+    pip = .01 if symbol.endswith("JPY") else .1 if symbol.startswith("XAU") else .0001 if len(symbol) == 6 and symbol.isalpha() else 1
     return {**found, "id": "sg_" + uuid.uuid4().hex[:12], "symbol": symbol, "status": "RUN", "watch": True, "market": True, "auto": True,
             "placedAt": ms, "filledAt": ms, "date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M"), "session": "",
             "tp2": 0, "tp3": 0, "risk": float(cfg.get("risk") or 0), "pip": pip, "accountId": "dct_auto", "news": ["No News"], "before": "", "after": ""}
